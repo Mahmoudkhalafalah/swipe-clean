@@ -6,6 +6,8 @@ import android.content.Intent
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.os.StatFs
 import android.provider.MediaStore
 import androidx.annotation.RequiresApi
 import io.flutter.embedding.android.FlutterActivity
@@ -23,6 +25,16 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "sdkInt" -> result.success(Build.VERSION.SDK_INT)
+
+                    // Total and free bytes of the phone's internal storage.
+                    "storageInfo" -> {
+                        try {
+                            val stat = StatFs(Environment.getDataDirectory().path)
+                            result.success(mapOf("total" to stat.totalBytes, "free" to stat.availableBytes))
+                        } catch (e: Exception) {
+                            result.error("failed", e.message, null)
+                        }
+                    }
 
                     "trash" -> {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
