@@ -2,10 +2,11 @@
 
 An Android app that makes cleaning your phone quick:
 
-1. **Swipe through your gallery.** Oldest photos first, in batches (1000 by default).
-   Swipe right to keep, left to trash, up to skip. Undo the last swipes. Your progress
-   is saved, so **Continue** always picks up where you stopped. Trashed photos go to
-   Android's own Trash (Android 11+), so you can restore them for 30 days.
+1. **Swipe through your gallery.** Oldest photos first, in batches (100 by default).
+   Swipe right to keep, left to trash, up to skip; tap to zoom. Undo the last swipes.
+   Your batch is saved, so **Continue** picks up where you stopped. Photos you swipe
+   left wait on a **Review** screen until you send them to Android's own Trash
+   (Android 11+), where they stay restorable for 30 days.
 2. **Events and look-alikes.** Photos taken or received close together (a wedding, a
    party) are grouped into events. Inside an event, similar shots are stacked. Tap the
    keepers, or use "Keep best", then trash the rest at once. "Received only" shows just
