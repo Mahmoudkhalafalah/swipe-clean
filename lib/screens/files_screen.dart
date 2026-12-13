@@ -175,23 +175,65 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
     }
 
     final t = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
     final total = r.totalBytes;
+    final freeable = _piles.fold<int>(0, (s, p) => s + p.reclaimable);
+    final tiles = <Widget>[
+      for (final p in _piles)
+        ListTile(
+          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+          leading: CircleAvatar(
+            backgroundColor: pileColor(p.id).withValues(alpha: 0.15),
+            foregroundColor: pileColor(p.id),
+            child: Icon(p.icon),
+          ),
+          title: Text(p.title, style: const TextStyle(fontWeight: FontWeight.w600)),
+          subtitle: Text(
+            '${p.groups != null ? '${p.groups!.length} sets' : '${p.files.length} files'} · ${p.description}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          trailing: Text(formatBytes(p.reclaimable), style: t.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
+          onTap: () => _openPile(p),
+        ),
+      if (r.emptyDirs.isNotEmpty)
+        ListTile(
+          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+          leading: CircleAvatar(
+            backgroundColor: scheme.surfaceContainerHighest,
+            foregroundColor: scheme.onSurfaceVariant,
+            child: const Icon(Icons.folder_outlined),
+          ),
+          title: const Text('Empty folders', style: TextStyle(fontWeight: FontWeight.w600)),
+          subtitle: Text('${r.emptyDirs.length} folders with nothing inside'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: _openEmpty,
+        ),
+    ];
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
       children: [
         Card(
+          margin: EdgeInsets.zero,
           child: Padding(
             padding: const EdgeInsets.all(16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('${formatBytes(total)} in ${r.files.length} files', style: t.titleMedium),
+                Text.rich(TextSpan(children: [
+                  TextSpan(text: formatBytes(total), style: t.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+                  TextSpan(
+                    text: '  in ${r.files.length} files',
+                    style: t.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
+                  ),
+                ])),
                 const SizedBox(height: 12),
                 ClipRRect(
                   borderRadius: BorderRadius.circular(6),
                   child: SizedBox(
                     height: 14,
                     child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         for (final c in _cats)
                           if (total > 0 && c.bytes * 1000 ~/ total > 0)
@@ -225,43 +267,39 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(4, 16, 4, 8),
-          child: Text('Piles to review', style: t.titleSmall),
+          padding: const EdgeInsets.fromLTRB(4, 20, 4, 8),
+          child: Row(children: [
+            Text('Piles to review', style: t.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
+            const Spacer(),
+            if (freeable > 0)
+              Text(
+                'up to ${formatBytes(freeable)} to free',
+                style: t.bodySmall?.copyWith(color: scheme.primary, fontWeight: FontWeight.w600),
+              ),
+          ]),
         ),
-        if (_piles.isEmpty && r.emptyDirs.isEmpty)
+        if (tiles.isEmpty)
           const Padding(
             padding: EdgeInsets.all(16),
             child: Text('Nothing obvious to clean. Nice!'),
-          ),
-        for (final p in _piles)
+          )
+        else
           Card(
-            margin: const EdgeInsets.symmetric(vertical: 4),
-            child: ListTile(
-              leading: Icon(p.icon),
-              title: Text(p.title),
-              subtitle: Text('${p.description}\n${p.groups != null ? '${p.groups!.length} sets' : '${p.files.length} files'}'),
-              isThreeLine: true,
-              trailing: Text(formatBytes(p.reclaimable), style: t.titleSmall),
-              onTap: () => _openPile(p),
-            ),
+            margin: EdgeInsets.zero,
+            clipBehavior: Clip.antiAlias,
+            child: Column(children: [
+              for (var i = 0; i < tiles.length; i++) ...[
+                if (i > 0) const Divider(height: 1, indent: 72),
+                tiles[i],
+              ],
+            ]),
           ),
-        if (r.emptyDirs.isNotEmpty)
-          Card(
-            margin: const EdgeInsets.symmetric(vertical: 4),
-            child: ListTile(
-              leading: const Icon(Icons.folder_outlined),
-              title: const Text('Empty folders'),
-              subtitle: Text('${r.emptyDirs.length} folders with nothing inside'),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: _openEmpty,
-            ),
-          ),
-        const Padding(
-          padding: EdgeInsets.all(8),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(8, 16, 8, 0),
           child: Text(
             'Apps\' private folders (Android/data) can\'t be read since Android 11. '
             'Clear those from Settings › Apps › Storage.',
-            style: TextStyle(fontSize: 12),
+            style: t.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
           ),
         ),
       ],

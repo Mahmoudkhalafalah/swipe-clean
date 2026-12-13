@@ -1,5 +1,3 @@
-import 'dart:typed_data';
-
 import 'package:flutter/material.dart';
 import 'package:photo_manager/photo_manager.dart';
 
@@ -9,6 +7,7 @@ import '../services/similarity.dart';
 import '../utils/format.dart';
 import '../widgets/asset_thumb.dart';
 import '../widgets/dialogs.dart';
+import '../widgets/media_viewer.dart';
 
 class EventDetailScreen extends StatefulWidget {
   final PhotoEvent event;
@@ -23,6 +22,7 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
   List<List<AssetEntity>>? _groups;
   double _progress = 0;
   final Set<String> _keep = {};
+  final Map<String, int> _sizes = {};
   bool _receivedOnly = false;
   bool _working = false;
 
@@ -30,6 +30,7 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
   void initState() {
     super.initState();
     _analyze();
+    _loadSizes();
   }
 
   Future<void> _analyze() async {
@@ -39,55 +40,72 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
     if (mounted) setState(() => _groups = groups);
   }
 
+  Future<void> _loadSizes() async {
+    for (var i = 0; i < _assets.length; i += 40) {
+      final part = _assets.sublist(i, (i + 40).clamp(0, _assets.length));
+      final sizes = await Future.wait(part.map(MediaService.fileSize));
+      if (!mounted) return;
+      setState(() {
+        for (var j = 0; j < part.length; j++) {
+          _sizes[part[j].id] = sizes[j];
+        }
+      });
+    }
+  }
+
+  int _bytes(Iterable<AssetEntity> list) => list.fold(0, (s, a) => s + (_sizes[a.id] ?? 0));
+
   List<AssetEntity> _visible(Iterable<AssetEntity> list) =>
       _receivedOnly ? list.where(isReceived).toList() : list.toList();
 
-  AssetEntity _best(List<AssetEntity> g) =>
-      g.reduce((a, b) => b.width * b.height > a.width * a.height ? b : a);
+  /// Highest resolution, then largest file (usually the least compressed).
+  AssetEntity _best(List<AssetEntity> g) => g.reduce((a, b) {
+        final pa = a.width * a.height, pb = b.width * b.height;
+        if (pb != pa) return pb > pa ? b : a;
+        return (_sizes[b.id] ?? 0) > (_sizes[a.id] ?? 0) ? b : a;
+      });
 
-  void _keepBestOfGroups() {
-    final groups = _groups;
-    if (groups == null) return;
+  void _keepBest(List<AssetEntity> group) {
+    final visible = _visible(group);
+    if (visible.isEmpty) return;
     setState(() {
-      for (final g in groups) {
-        final visible = _visible(g);
-        if (visible.isEmpty) continue;
-        _keep.removeAll(visible.map((a) => a.id));
-        _keep.add(_best(visible).id);
-      }
+      _keep.removeAll(visible.map((a) => a.id));
+      _keep.add(_best(visible).id);
     });
+  }
+
+  void _keepBestOfAllGroups() {
+    for (final g in _groups ?? const <List<AssetEntity>>[]) {
+      _keepBest(g);
+    }
   }
 
   void _toggle(AssetEntity a) => setState(() {
         if (!_keep.remove(a.id)) _keep.add(a.id);
       });
 
-  Future<void> _trash(List<AssetEntity> list) async {
+  Future<void> _trash(List<AssetEntity> list, {bool everything = false}) async {
     final explanation = await trashExplanation();
     if (!mounted) return;
     final kept = _visible(_assets).length - list.length;
     final ok = await confirm(
       context,
-      title: 'Trash ${list.length} items?',
-      message: 'You keep $kept. $explanation',
+      title: everything ? 'Trash all ${list.length} items?' : 'Trash ${list.length} items?',
+      message: '${everything ? 'Nothing from this event is kept.' : 'You keep $kept.'} $explanation',
       action: 'Trash ${list.length}',
       destructive: true,
     );
     if (!ok) return;
     setState(() => _working = true);
     try {
-      final sizes = await Future.wait(list.map(MediaService.fileSize));
+      final sizes = await Future.wait(list.map((a) async => _sizes[a.id] ?? await MediaService.fileSize(a)));
       final items = [
         for (var i = 0; i < list.length; i++)
           PendingItem(id: list[i].id, isVideo: list[i].type == AssetType.video, size: sizes[i]),
       ];
       final done = (await MediaService.moveToTrash(items)).toSet();
       final freed = items.where((e) => done.contains(e.id)).fold<int>(0, (s, e) => s + e.size);
-      final store = ProgressStore.instance;
-      store.addCleaned(freed, done.length);
-      for (final id in done) {
-        store.pending.remove(id);
-      }
+      ProgressStore.instance.addCleaned(freed, done.length, done);
       if (!mounted) return;
       setState(() {
         _assets.removeWhere((a) => done.contains(a.id));
@@ -97,7 +115,10 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
             .where((g) => g.length >= 2)
             .toList();
       });
-      showSnack(context, done.isEmpty ? 'Nothing was trashed.' : 'Trashed ${done.length} items (${formatBytes(freed)}).');
+      showSnack(
+        context,
+        done.isEmpty ? 'Nothing was trashed.' : 'Trashed ${done.length} items (${formatBytes(freed)}).',
+      );
       if (_assets.isEmpty) Navigator.pop(context);
     } catch (e) {
       if (mounted) showSnack(context, 'Could not trash items: $e');
@@ -106,154 +127,206 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
     }
   }
 
-  void _preview(AssetEntity a) {
-    Navigator.push(context, MaterialPageRoute(builder: (_) => _PreviewScreen(asset: a)));
-  }
-
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final t = Theme.of(context).textTheme;
     final groups = _groups;
     final visibleAll = _visible(_assets);
     final toTrash = visibleAll.where((a) => !_keep.contains(a.id)).toList();
     final keptVisible = visibleAll.length - toTrash.length;
     final receivedCount = _assets.where(isReceived).length;
+    final start = widget.event.start;
 
-    final slivers = <Widget>[];
+    final slivers = <Widget>[
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+          child: Wrap(spacing: 8, children: [
+            ChoiceChip(
+              label: Text('All (${_assets.length})'),
+              selected: !_receivedOnly,
+              onSelected: (_) => setState(() => _receivedOnly = false),
+            ),
+            ChoiceChip(
+              avatar: const Icon(Icons.call_received, size: 16),
+              label: Text('Received ($receivedCount)'),
+              selected: _receivedOnly,
+              onSelected: receivedCount == 0 ? null : (_) => setState(() => _receivedOnly = true),
+            ),
+          ]),
+        ),
+      ),
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+          child: Text(
+            'Tap the photos you want to keep. Everything else shown goes to Trash. Long-press to view.',
+            style: t.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+          ),
+        ),
+      ),
+    ];
+
     if (groups == null) {
       slivers.add(SliverToBoxAdapter(
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Finding look-alikes… ${(_progress * 100).round()}%'),
-              const SizedBox(height: 6),
-              LinearProgressIndicator(value: _progress),
-            ],
-          ),
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('Finding look-alikes… ${(_progress * 100).round()}%', style: t.labelLarge),
+            const SizedBox(height: 6),
+            LinearProgressIndicator(value: _progress),
+          ]),
         ),
       ));
       slivers.add(_grid(visibleAll));
     } else {
       final grouped = <String>{};
-      var n = 0;
       for (final g in groups) {
         grouped.addAll(g.map((a) => a.id));
         final visible = _visible(g);
         if (visible.isEmpty) continue;
-        n++;
         slivers.add(_header(
-          'Look-alikes $n · ${visible.length}',
-          action: TextButton(
-            onPressed: () => setState(() {
-              _keep.removeAll(visible.map((a) => a.id));
-              _keep.add(_best(visible).id);
-            }),
-            child: const Text('Keep best'),
+          Icons.burst_mode_outlined,
+          'Look-alikes',
+          '${visible.length} similar shots',
+          ActionChip(
+            visualDensity: VisualDensity.compact,
+            avatar: const Icon(Icons.star_outline, size: 16),
+            label: const Text('Keep best'),
+            onPressed: () => _keepBest(g),
           ),
         ));
         slivers.add(_grid(visible));
       }
       final others = _visible(_assets.where((a) => !grouped.contains(a.id)));
       if (others.isNotEmpty) {
-        slivers.add(_header(n == 0 ? 'Photos' : 'Other photos · ${others.length}'));
+        slivers.add(_header(
+          Icons.photo_library_outlined,
+          groups.isEmpty ? 'Photos' : 'Other photos',
+          '${others.length}',
+          null,
+        ));
         slivers.add(_grid(others));
       }
     }
-    slivers.add(const SliverToBoxAdapter(child: SizedBox(height: 24)));
+    slivers.add(const SliverToBoxAdapter(child: SizedBox(height: 16)));
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(formatDate(widget.event.start)),
+        title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(formatLongDate(start)),
+          Text('${_assets.length} items · ${formatWeekdayTime(start)}', style: t.bodySmall),
+        ]),
         actions: [
           PopupMenuButton<String>(
             onSelected: (v) {
               switch (v) {
                 case 'best':
-                  _keepBestOfGroups();
+                  _keepBestOfAllGroups();
                 case 'all':
                   setState(() => _keep.addAll(visibleAll.map((a) => a.id)));
                 case 'none':
                   setState(_keep.clear);
+                case 'trashAll':
+                  _trash(visibleAll, everything: true);
               }
             },
             itemBuilder: (_) => [
               PopupMenuItem(
                 value: 'best',
-                enabled: groups != null,
-                child: const Text('Keep best of each look-alike group'),
+                enabled: groups != null && groups.isNotEmpty,
+                child: const Text('Keep best of every look-alike group'),
               ),
               const PopupMenuItem(value: 'all', child: Text('Keep all shown')),
               const PopupMenuItem(value: 'none', child: Text('Clear selection')),
+              const PopupMenuDivider(),
+              PopupMenuItem(
+                value: 'trashAll',
+                enabled: visibleAll.isNotEmpty && !_working,
+                child: Text('Trash everything shown', style: TextStyle(color: scheme.error)),
+              ),
             ],
           ),
         ],
       ),
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-            child: Row(
-              children: [
-                FilterChip(
-                  label: Text('Received only ($receivedCount)'),
-                  selected: _receivedOnly,
-                  onSelected: receivedCount == 0 ? null : (v) => setState(() => _receivedOnly = v),
-                ),
-              ],
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Text(
-              'Tap the ones to keep. Everything else shown goes to Trash. Long-press to view.',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Expanded(child: CustomScrollView(slivers: slivers)),
-        ],
-      ),
+      body: CustomScrollView(slivers: slivers),
       bottomNavigationBar: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-          child: FilledButton.icon(
-            style: FilledButton.styleFrom(
-              backgroundColor: scheme.error,
-              foregroundColor: scheme.onError,
-              minimumSize: const Size.fromHeight(52),
-            ),
-            onPressed: toTrash.isEmpty || _working ? null : () => _trash(toTrash),
-            icon: _working
-                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                : const Icon(Icons.delete_sweep_outlined),
-            label: Text('Keep $keptVisible · Trash ${toTrash.length}'),
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+          decoration: BoxDecoration(
+            color: scheme.surfaceContainer,
+            border: Border(top: BorderSide(color: scheme.outlineVariant)),
           ),
+          child: Row(children: [
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                Row(children: [
+                  const Icon(Icons.check_circle, size: 16, color: Color(0xFF00C853)),
+                  const SizedBox(width: 4),
+                  Text('Keeping $keptVisible', style: t.labelLarge),
+                ]),
+                const SizedBox(height: 2),
+                Row(children: [
+                  Icon(Icons.delete, size: 16, color: scheme.error),
+                  const SizedBox(width: 4),
+                  Flexible(
+                    child: Text(
+                      keptVisible == 0
+                          ? 'Pick at least one to keep'
+                          : '${toTrash.length} to trash · ${formatBytes(_bytes(toTrash))}',
+                      overflow: TextOverflow.ellipsis,
+                      style: t.labelLarge?.copyWith(color: scheme.error),
+                    ),
+                  ),
+                ]),
+              ]),
+            ),
+            const SizedBox(width: 12),
+            FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: scheme.error,
+                foregroundColor: scheme.onError,
+                minimumSize: const Size(0, 48),
+              ),
+              onPressed: keptVisible == 0 || toTrash.isEmpty || _working ? null : () => _trash(toTrash),
+              icon: _working
+                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.delete_sweep_outlined),
+              label: Text('Trash ${toTrash.length}'),
+            ),
+          ]),
         ),
       ),
     );
   }
 
-  Widget _header(String text, {Widget? action}) => SliverToBoxAdapter(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
-          child: Row(
-            children: [
-              Expanded(child: Text(text, style: Theme.of(context).textTheme.titleSmall)),
-              if (action != null) action,
-            ],
-          ),
-        ),
-      );
+  Widget _header(IconData icon, String title, String count, Widget? action) {
+    final t = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
+    return SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 16, 12, 6),
+        child: Row(children: [
+          Icon(icon, size: 18, color: scheme.primary),
+          const SizedBox(width: 8),
+          Text(title, style: t.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
+          const SizedBox(width: 6),
+          Text(count, style: t.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
+          const Spacer(),
+          if (action != null) action,
+        ]),
+      ),
+    );
+  }
 
   Widget _grid(List<AssetEntity> items) => SliverPadding(
-        padding: const EdgeInsets.symmetric(horizontal: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 12),
         sliver: SliverGrid.builder(
           gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: 4,
-            mainAxisSpacing: 3,
-            crossAxisSpacing: 3,
+            mainAxisSpacing: 4,
+            crossAxisSpacing: 4,
           ),
           itemCount: items.length,
           itemBuilder: (context, i) => _tile(items[i]),
@@ -262,63 +335,45 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
 
   Widget _tile(AssetEntity a) {
     final kept = _keep.contains(a.id);
-    final anyKept = _keep.isNotEmpty;
+    final willTrash = _keep.isNotEmpty && !kept;
     return GestureDetector(
       onTap: () => _toggle(a),
-      onLongPress: () => _preview(a),
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          AssetThumb(key: ValueKey(a.id), asset: a),
-          if (anyKept && !kept) const ColoredBox(color: Colors.black45),
-          if (kept)
-            DecoratedBox(
-              decoration: BoxDecoration(border: Border.all(color: Colors.greenAccent, width: 3)),
-            ),
-          if (kept)
-            const Positioned(
-              top: 4,
-              right: 4,
-              child: CircleAvatar(
-                radius: 11,
-                backgroundColor: Colors.green,
-                child: Icon(Icons.check, size: 14, color: Colors.white),
+      onLongPress: () => MediaViewer.open(context, a),
+      child: AnimatedScale(
+        scale: kept ? 0.92 : 1,
+        duration: const Duration(milliseconds: 150),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(kept ? 14 : 8),
+          child: Stack(fit: StackFit.expand, children: [
+            AssetThumb(key: ValueKey(a.id), asset: a),
+            if (willTrash) const ColoredBox(color: Color(0x80B71C1C)),
+            if (willTrash)
+              const Positioned(right: 4, bottom: 4, child: Icon(Icons.delete, size: 16, color: Colors.white)),
+            if (kept)
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: const Color(0xFF00C853), width: 3),
+                ),
               ),
-            ),
-          if (isReceived(a))
-            const Positioned(
-              left: 4,
-              top: 4,
-              child: Icon(Icons.call_received, size: 14, color: Colors.white70),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-class _PreviewScreen extends StatelessWidget {
-  final AssetEntity asset;
-  const _PreviewScreen({required this.asset});
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.black,
-      appBar: AppBar(
-        backgroundColor: Colors.black,
-        foregroundColor: Colors.white,
-        title: Text(formatDateTime(asset.createDateTime), style: const TextStyle(fontSize: 16)),
-      ),
-      body: FutureBuilder<Uint8List?>(
-        future: asset.thumbnailDataWithSize(const ThumbnailSize(1440, 2560), quality: 90),
-        builder: (context, snap) {
-          if (snap.data == null) return const Center(child: CircularProgressIndicator());
-          return InteractiveViewer(
-            maxScale: 5,
-            child: Center(child: Image.memory(snap.data!, fit: BoxFit.contain)),
-          );
-        },
+            if (kept)
+              const Positioned(
+                top: 4,
+                right: 4,
+                child: CircleAvatar(
+                  radius: 11,
+                  backgroundColor: Color(0xFF00C853),
+                  child: Icon(Icons.check, size: 15, color: Colors.white),
+                ),
+              ),
+            if (isReceived(a))
+              const Positioned(
+                left: 4,
+                top: 4,
+                child: Icon(Icons.call_received, size: 14, color: Colors.white, shadows: [Shadow(blurRadius: 3)]),
+              ),
+          ]),
+        ),
       ),
     );
   }
