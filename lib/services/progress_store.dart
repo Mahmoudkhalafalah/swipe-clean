@@ -30,14 +30,28 @@ class ProgressStore extends ChangeNotifier {
 
   final Set<String> reviewed = {};
   final Map<String, PendingItem> pending = {};
-  int goal = 1000;
+  int goal = defaultGoal;
   int cleanedBytes = 0;
   int trashedCount = 0;
+
+  /// Ids in the current batch, so "Continue" resumes the same batch.
+  final List<String> batch = [];
+  final Set<String> batchSkipped = {};
+  bool coachSeen = false;
+
+  static const defaultGoal = 100;
+  static const goalOptions = [50, 100, 200, 500, 1000];
 
   File? _file;
   Timer? _saveTimer;
 
   int get pendingBytes => pending.values.fold(0, (s, e) => s + e.size);
+
+  /// Decided (kept, queued, trashed) or skipped in this batch.
+  bool isDone(String id) =>
+      reviewed.contains(id) || pending.containsKey(id) || batchSkipped.contains(id);
+
+  int get batchDone => batch.where(isDone).length;
 
   Future<void> load() async {
     try {
@@ -50,7 +64,11 @@ class ProgressStore extends ChangeNotifier {
           final item = PendingItem.fromJson(p as Map<String, dynamic>);
           pending[item.id] = item;
         }
-        goal = (m['goal'] as num?)?.toInt() ?? 1000;
+        goal = (m['goal'] as num?)?.toInt() ?? defaultGoal;
+        if ((m['v'] as num?) == null) goal = defaultGoal; // builds before v2 used 1000
+        batch.addAll((m['batch'] as List? ?? const []).cast<String>());
+        batchSkipped.addAll((m['skipped'] as List? ?? const []).cast<String>());
+        coachSeen = m['coach'] as bool? ?? false;
         cleanedBytes = (m['cleaned'] as num?)?.toInt() ?? 0;
         trashedCount = (m['trashed'] as num?)?.toInt() ?? 0;
       }
@@ -79,9 +97,33 @@ class ProgressStore extends ChangeNotifier {
     _changed();
   }
 
+  void startBatch(List<String> ids) {
+    batch
+      ..clear()
+      ..addAll(ids);
+    batchSkipped.clear();
+    _changed();
+  }
+
+  void skip(String id) {
+    batchSkipped.add(id);
+    _changed();
+  }
+
+  void undoSkip(String id) {
+    batchSkipped.remove(id);
+    _changed();
+  }
+
+  void setCoachSeen() {
+    coachSeen = true;
+    _changed();
+  }
+
   /// Called after Android confirmed these ids went to the Trash.
   void commitDone(Iterable<String> ids) {
     for (final id in ids) {
+      reviewed.add(id); // gone from the gallery; counts as done in the batch
       final item = pending.remove(id);
       if (item != null) {
         cleanedBytes += item.size;
@@ -92,7 +134,11 @@ class ProgressStore extends ChangeNotifier {
   }
 
   /// For items trashed outside the swipe queue (events screen).
-  void addCleaned(int bytes, int count) {
+  void addCleaned(int bytes, int count, [Iterable<String> ids = const []]) {
+    for (final id in ids) {
+      pending.remove(id);
+      reviewed.add(id);
+    }
     cleanedBytes += bytes;
     trashedCount += count;
     _changed();
@@ -119,6 +165,10 @@ class ProgressStore extends ChangeNotifier {
         'goal': goal,
         'cleaned': cleanedBytes,
         'trashed': trashedCount,
+        'batch': batch,
+        'skipped': batchSkipped.toList(),
+        'coach': coachSeen,
+        'v': 2,
       }));
     } catch (_) {}
   }

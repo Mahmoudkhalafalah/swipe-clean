@@ -9,6 +9,19 @@ const docExts = {'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'csv
 const archiveExts = {'zip', 'rar', '7z', 'tar', 'gz'};
 const apkExts = {'apk', 'apks', 'xapk'};
 
+/// Accent colour for each pile in the list.
+Color pileColor(String id) => switch (id) {
+      'large' => const Color(0xFFE53935),
+      'wa_video' || 'wa_images' || 'wa_voice' || 'wa_docs' || 'wa_audio' || 'wa_status' => const Color(0xFF43A047),
+      'telegram' => const Color(0xFF039BE5),
+      'old_downloads' => const Color(0xFF1E88E5),
+      'apk' => const Color(0xFF7CB342),
+      'screen_rec' || 'screenshots' => const Color(0xFFFB8C00),
+      'old_docs' || 'archives' => const Color(0xFF6D4C41),
+      'dups' => const Color(0xFF8E24AA),
+      _ => const Color(0xFF546E7A),
+    };
+
 /// A pile of files that are good candidates for cleaning.
 class FilePile {
   final String id;

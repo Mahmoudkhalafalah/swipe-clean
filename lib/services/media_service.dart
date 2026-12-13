@@ -116,6 +116,18 @@ class MediaService {
     return done;
   }
 
+  /// (total, free) bytes of internal storage, or null if unavailable.
+  static Future<({int total, int free})?> storageInfo() async {
+    if (!Platform.isAndroid) return null;
+    try {
+      final m = await _channel.invokeMapMethod<String, dynamic>('storageInfo');
+      if (m == null) return null;
+      return (total: (m['total'] as num).toInt(), free: (m['free'] as num).toInt());
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<void> scanPaths(List<String> paths) async {
     if (paths.isEmpty || !Platform.isAndroid) return;
     try {
