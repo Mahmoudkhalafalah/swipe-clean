@@ -22,10 +22,13 @@ Everything runs on the phone. Nothing is uploaded.
 
 ## Build the APK with GitHub Actions
 
-1. Create a new GitHub repository and push this folder to its `main` branch.
-2. GitHub builds the app automatically (see the **Actions** tab, about 5–8 minutes).
-3. Open the finished run and download **SwipeClean-apk** under *Artifacts*.
-4. Unzip it, copy `app-release.apk` to your phone and install it.
+Every push to `main` builds the app (about 7 minutes, see the **Actions** tab) and
+publishes it under **Releases** on the repo page. Open the latest release on your
+phone, download `SwipeClean.apk` and open it to install or update.
+
+Every build is signed with the same key (kept in the Actions cache, or in the
+`SIGNING_KEYSTORE_B64` secret if you add one), so new versions install over old ones.
+A scheduled run every 3 days keeps the cached key from expiring.
 
 The workflow runs `flutter create` first to generate the standard Android files
 (Gradle, icons, styles); it never overwrites the files in this repo.
