@@ -1,17 +1,42 @@
-name: Build APK
+name: Build & release
+
+# Every push to main builds SwipeClean and publishes a GitHub release with
+# SwipeClean.apk attached (Releases on the repo page). Every build is signed
+# with the same key, so a new version installs over the old one.
+# A scheduled run keeps the signing key in the Actions cache alive.
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: '41 4 */3 * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build
+  cancel-in-progress: false
 
 jobs:
-  build:
+  keep-signing-key:
+    if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Touch the cached signing key so it never expires
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: swipeclean-signing-key-v1
 
-      - uses: actions/setup-java@v4
+  build:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -21,16 +46,77 @@ jobs:
           channel: stable
           cache: true
 
-      # Generates the Android project files that are not in the repo
-      # (gradle, icons, styles). Existing files are never overwritten.
-      - name: Generate Android scaffolding
-        run: flutter create --org com.swipeclean --project-name swipe_clean --platforms android .
+      # Generates the Android files that are not in the repo (gradle, icons,
+      # styles). Existing files (manifest, MainActivity) are never overwritten.
+      - name: Generate the Android project
+        run: |
+          flutter --version
+          flutter create --org com.swipeclean --project-name swipe_clean --platforms android .
+
+      # Same signing key on every build, so new versions install over old ones.
+      - name: Restore signing key
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: swipeclean-signing-key-v1
+
+      - name: Prepare signing key
+        env:
+          KS: ${{ secrets.SIGNING_KEYSTORE_B64 }}
+        run: |
+          mkdir -p ~/.android
+          if [ -n "$KS" ]; then echo "$KS" | base64 -d > ~/.android/debug.keystore; fi
+          if [ ! -f ~/.android/debug.keystore ]; then
+            echo "::warning::No signing key found - creating a new one. Phones with an older build will need to reinstall once."
+            keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android -keypass android \
+              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          cp ~/.android/debug.keystore "$RUNNER_TEMP/swipeclean.keystore"
+          ALIAS=$(keytool -list -keystore "$RUNNER_TEMP/swipeclean.keystore" -storepass android | grep -i 'PrivateKeyEntry' | head -1 | cut -d, -f1)
+          echo "Key alias: $ALIAS"
+          echo "SC_KEYSTORE=$RUNNER_TEMP/swipeclean.keystore" >> "$GITHUB_ENV"
+          echo "SC_KEY_ALIAS=$ALIAS" >> "$GITHUB_ENV"
+
+      - name: Use the key for release builds
+        run: |
+          python3 - <<'PY'
+          import re, os
+          p = 'android/app/build.gradle.kts'
+          s = open(p).read()
+          block = '''
+              signingConfigs {
+                  create("swipeclean") {
+                      storeFile = file(System.getenv("SC_KEYSTORE"))
+                      storePassword = "android"
+                      keyAlias = System.getenv("SC_KEY_ALIAS")
+                      keyPassword = "android"
+                  }
+              }
+          '''
+          s, n1 = re.subn(r'(\n[ \t]*)buildTypes \{', block + r'\1buildTypes {', s, count=1)
+          s, n2 = re.subn(r'signingConfig = signingConfigs\.getByName\("debug"\)',
+                          'signingConfig = signingConfigs.getByName("swipeclean")', s)
+          if n1 != 1 or n2 < 1:
+              raise SystemExit(f"Could not patch signing config (buildTypes={n1}, signingConfig={n2})")
+          open(p, 'w').write(s)
+          PY
+          grep -n 'signingConfig' android/app/build.gradle.kts
 
       - run: flutter pub get
 
-      - run: flutter build apk --release
+      - name: Build APK
+        run: |
+          BUILD=$((1000 + ${{ github.run_number }}))
+          flutter build apk --release --build-number=$BUILD
+          cp build/app/outputs/flutter-apk/app-release.apk SwipeClean.apk
+          ls -la SwipeClean.apk
+          echo "BUILD=$BUILD" >> "$GITHUB_ENV"
 
-      - uses: actions/upload-artifact@v4
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
         with:
-          name: SwipeClean-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
+          tag_name: apk-${{ env.BUILD }}
+          name: SwipeClean - build ${{ env.BUILD }}
+          body: Download SwipeClean.apk on your phone and open it to install or update.
+          files: SwipeClean.apk
+          make_latest: true
