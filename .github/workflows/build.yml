@@ -103,6 +103,7 @@ jobs:
           grep -n 'signingConfig' android/app/build.gradle.kts
 
       - run: flutter pub get
+      - run: dart run flutter_launcher_icons
 
       - name: Build APK
         run: |
