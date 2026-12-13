@@ -1,0 +1,36 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      # Generates the Android project files that are not in the repo
+      # (gradle, icons, styles). Existing files are never overwritten.
+      - name: Generate Android scaffolding
+        run: flutter create --org com.swipeclean --project-name swipe_clean --platforms android .
+
+      - run: flutter pub get
+
+      - run: flutter build apk --release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SwipeClean-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
